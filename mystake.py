@@ -21,12 +21,11 @@ logger = logging.getLogger(__name__)
 # ===== CONFIGURATION =====
 BOT_TOKEN = "8535205287:AAGT-kBBD5bcWZuIofchg2KcEEM8_fG6y6w"  # توكن البوت
 GITHUB_USERNAME = "anashamza159"
-ADMIN_ID = 8135760174
 
 REPO = "script-mystake"
 BRANCH = "main"
 FILE_PATH = "intercept.js"
-CONFIG_FILE = "config.json"  # فين كيتحفظ github token محلياً
+CONFIG_FILE = "config.json"
 
 API = f"https://api.github.com/repos/{GITHUB_USERNAME}/{REPO}/contents/{FILE_PATH}"
 
@@ -70,16 +69,16 @@ def escape_md(text: str) -> str:
 
 # ===== COMMANDS =====
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-
+    user_id = update.effective_user.id
     token = get_github_token()
     if not token:
-        user_state[ADMIN_ID] = STATE_TOKEN
+        user_state[user_id] = STATE_TOKEN
         await update.message.reply_text(
-            "🔑 مرحبا! أول خطوة: صيفط ليا GitHub Token ديالك باش نحفظو.\n\n"
+            "🔑 مرحبا! أول خطوة: صيفط ليا GitHub Token باش نحفظو.\n\n"
             "(كيبدا بـ ghp_ ولا github_pat_)"
         )
     else:
+        user_state.pop(user_id, None)
         await update.message.reply_text(
             "🤖 GitHub Email Editor\n\n"
             "التوكن محفوظ ✅\n"
@@ -89,32 +88,27 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def settoken(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != ADMIN_ID:
-        return
-    user_state[ADMIN_ID] = STATE_TOKEN
+    user_id = update.effective_user.id
+    user_state[user_id] = STATE_TOKEN
     await update.message.reply_text("🔑 صيفط GitHub Token الجديد:")
 
 
 async def setemail(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != ADMIN_ID:
-        return
+    user_id = update.effective_user.id
     if not get_github_token():
         await update.message.reply_text("⚠️ ماكاينش توكن محفوظ. دير /start الأول.")
         return
-    user_state[ADMIN_ID] = STATE_EMAIL
+    user_state[user_id] = STATE_EMAIL
     await update.message.reply_text("📧 صيفط الإيميل الجديد:")
 
 
 # ===== TEXT ROUTER =====
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    if user_id != ADMIN_ID:
-        return
-
     state = user_state.get(user_id)
     text = update.message.text.strip()
 
-    # --- حالة: استقبال التوكن ---
+    # --- استقبال التوكن ---
     if state == STATE_TOKEN:
         if not (text.startswith("ghp_") or text.startswith("github_pat_")):
             await update.message.reply_text(
@@ -122,7 +116,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
-        # نتحقق أن التوكن خدام
         await update.message.reply_text("⏳ كنتحقق من التوكن...")
         try:
             test = requests.get(
@@ -144,12 +137,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         save_config(cfg)
         user_state.pop(user_id, None)
         await update.message.reply_text(
-            "✅ التوكن تحفظ بنجاح فـ config.json!\n"
-            "دابا صيفط الإيميل الجديد باش نبدلو."
+            "✅ التوكن تحفظ بنجاح!\nدابا صيفط الإيميل الجديد باش نبدلو."
         )
         return
 
-    # --- حالة: استقبال الإيميل ---
+    # --- استقبال الإيميل ---
     if state == STATE_EMAIL:
         await do_change_email(update, text)
         user_state.pop(user_id, None)
@@ -165,7 +157,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("ℹ️ صيفط إيميل صالح، ولا دير /start.")
 
 
-# ===== CORE: تبديل الإيميل فـ GitHub =====
+# ===== CORE =====
 async def do_change_email(update: Update, email: str):
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         await update.message.reply_text("❌ الإيميل غير صالح.")
@@ -237,8 +229,8 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
 
 
 def main():
-    if not BOT_TOKEN or ADMIN_ID == 0:
-        print("❌ صبّط BOT_TOKEN و ADMIN_ID.")
+    if not BOT_TOKEN:
+        print("❌ صبّط BOT_TOKEN.")
         return
 
     app = Application.builder().token(BOT_TOKEN).build()
