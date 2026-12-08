@@ -6,6 +6,14 @@ import re
 import base64
 import json
 import shutil
+import logging
+
+# ===== LOGGING =====
+logging.basicConfig(
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    level=logging.INFO
+)
+logger = logging.getLogger(__name__)
 
 # ===== AUTO INSTALL DEPENDENCIES =====
 REQUIRED_PACKAGES = {
@@ -34,17 +42,17 @@ def install_missing_packages():
 
 install_missing_packages()
 
-# ===== IMPORTS (من بعد التثبيت) =====
+# ===== IMPORTS =====
 import requests
 from telegram import Update
 from telegram.ext import (
     Application, CommandHandler,
     MessageHandler, ContextTypes, filters
 )
+from telegram.constants import ParseMode
 
 # ===== CONFIGURATION =====
-# ⚠️ بدل هاد البوت توكن بواحد جديد من BotFather!
-BOT_TOKEN = "8535205287:AAGT-kBBD5bcWZuIofchg2KcEEM8_fG6y6w"
+BOT_TOKEN = "8535205287:AAGT-kBBD5bcWZuIofchg2KcEEM8_fG6y6w" # ⚠️ بدلو!
 GITHUB_USERNAME = "anashamza159"
 ADMIN_ID = 8135760174
 
@@ -82,23 +90,20 @@ def github_headers():
     }
 
 def escape_md(text):
+    """دالة باش نهربو الرموز الخاصة فـ تيليجرام MarkdownV2"""
     escape_chars = r'_*[]()~`>#+-=|{}.!\\'
     return ''.join(f'\\{char}' if char in escape_chars else char for char in text)
 
 # ===== GIT FUNCTIONS =====
 def clone_and_run():
-    """دالة كتمسح النسخة القديمة، كتحمل جديدة، وكتشغل gg.py"""
     try:
-        # 1. مسح النسخة القديمة يلا كانت
         if os.path.exists(CLONE_DIR):
             shutil.rmtree(CLONE_DIR)
             print(f"🗑️ تم مسح المجلد القديم: {CLONE_DIR}")
 
-        # 2. تحميل النسخة الجديدة
         print(f"📥 جاري تحميل: {REPO_URL}")
         subprocess.check_call(["git", "clone", REPO_URL], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
 
-        # 3. الدخول لـ المجلد وتشغيل gg.py
         bot_script = os.path.join(CLONE_DIR, "gg.py")
         if not os.path.exists(bot_script):
             print(f"❌ ما لقيتش الملف: {bot_script}")
@@ -108,13 +113,25 @@ def clone_and_run():
         os.chdir(CLONE_DIR)
         subprocess.check_call([sys.executable, "gg.py"])
         
-        # الرجوع للمسار الأصلي
         os.chdir("..")
         return True
 
     except Exception as e:
         print(f"❌ وقع خطأ: {e}")
         return False
+
+# ===== ERROR HANDLER =====
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """دالة كتمسك الأخطاء باش البوت ما يطيحش"""
+    logger.error("Exception while handling an update:", exc_info=context.error)
+    
+    if isinstance(update, Update) and update.effective_message:
+        try:
+            await update.effective_message.reply_text(
+                "⚠️ وقع خطأ داخلي. تحقق من الـ Terminal."
+            )
+        except Exception:
+            pass
 
 # ===== BOT COMMANDS =====
 
@@ -123,11 +140,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     
     if not GITHUB_TOKEN:
+        # ✅ هنا صلحنا المشكل: استعملنا text عادي بلا Markdown
         await update.message.reply_text(
             "⚠️ البوت مازال ما تسجلش التوكن ديال GitHub!\n\n"
             "صيفط هاد الأمر:\n"
-            "`/settoken ghp_xxxxxxxxxxxxxxxxxxxx`",
-            parse_mode='MarkdownV2'
+            "/settoken ghp_xxxxxxxxxxxxxxxxxxxx"
         )
         return
 
@@ -144,13 +161,13 @@ async def settoken(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     
     if not context.args:
-        await update.message.reply_text("📌 استعمل: `/settoken ghp_xxxxxxxxxxxx`", parse_mode='Markdown')
+        await update.message.reply_text("📌 استعمل: /settoken ghp_xxxxxxxxxxxx")
         return
     
     token = context.args[0].strip()
     
     if not token.startswith("ghp_"):
-        await update.message.reply_text("❌ التوكن خاصو يبدا بـ `ghp_`", parse_mode='Markdown')
+        await update.message.reply_text("❌ التوكن خاصو يبدا بـ ghp_")
         return
     
     save_token(token)
@@ -172,7 +189,7 @@ async def setemail(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     
     if not GITHUB_TOKEN:
-        await update.message.reply_text("⚠️ خاصك تسجل التوكن الأول بـ `/settoken ghp_xxxxx`", parse_mode='Markdown')
+        await update.message.reply_text("⚠️ خاصك تسجل التوكن الأول بـ /settoken ghp_xxxxx")
         return
         
     waiting.add(update.effective_user.id)
@@ -182,9 +199,8 @@ async def update_repo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
     
-    await update.message.reply_text("⏳ جاري تحميل النسخة الجديدة وتشغيل gg.py...")
+    await update.message.reply_text("⏳ جاري تحميل النسخة الجديدة وتشغيل gg.py فـ الخلفية...")
     
-    # كنشغلو الدالة فـ الخلفية باش البوت ما يتوقفش
     import threading
     def run_in_background():
         success = clone_and_run()
@@ -196,10 +212,7 @@ async def update_repo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     thread = threading.Thread(target=run_in_background)
     thread.start()
     
-    await update.message.reply_text(
-        "🚀 عملية التحديث بدات فـ الخلفية!\n"
-        "تحقق من الـ Terminal باش تشوف التقدم."
-    )
+    await update.message.reply_text("🚀 عملية التحديث بدات فـ الخلفية! تحقق من الـ Terminal.")
 
 async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -221,8 +234,7 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if response.status_code == 401:
             await update.message.reply_text(
                 "❌ التوكن ديال GitHub ماشي صالح (401 Unauthorized).\n"
-                "صيفط توكن جديد بـ `/settoken ghp_xxxxx`",
-                parse_mode='Markdown'
+                "صيفط توكن جديد بـ /settoken ghp_xxxxx"
             )
             return
             
@@ -237,8 +249,7 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not re.search(pattern, content):
             await update.message.reply_text(
                 "❌ ما لقيتش متغير الإيميل فـ الملف.\n"
-                "تأكد أن فيه `const E=\"...\"` ولا `atob(\"...\")`.",
-                parse_mode='Markdown'
+                "تأكد أن فيه const E=\"...\" ولا atob(\"...\")."
             )
             return
 
@@ -264,16 +275,18 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
         result.raise_for_status()
 
         bookmarklet_code = f"javascript:fetch('https://raw.githubusercontent.com/{GITHUB_USERNAME}/{REPO}/{BRANCH}/{FILE_PATH}').then(r=>r.text()).then(t=>eval(t))"
-        escaped_code = escape_md(bookmarklet_code)
 
+        # ✅ هنا استعملنا HTML بدل MarkdownV2 باش نتفاداو مشاكل الرموز
+        # لكن حيت الكود فيه رموز خاصة، غادي نصيفطوه بلا parse_mode ونخليوه بلوك كود عادي
         msg_text = (
-            "✅ *تم تبديل الإيميل بنجاح فـ GitHub\\!*\n\n"
-            f"📧 *الإيميل الجديد:* `{escape_md(email)}`\n\n"
-            "👇 *هاهو الكود ديال الـ Bookmark جاهز، كليكي عليه باش يتنسخ:*\n\n"
+            f"✅ تم تبديل الإيميل بنجاح فـ GitHub!\n\n"
+            f"📧 الإيميل الجديد: {email}\n\n"
+            f"👇 هاهو الكود ديال الـ Bookmark جاهز:\n\n"
             f"```javascript\n{bookmarklet_code}\n```"
         )
 
-        await update.message.reply_text(msg_text, parse_mode='MarkdownV2')
+        # هنا كنستعملو Markdown عادي (ماشي V2) باش نتفاداو مشاكل
+        await update.message.reply_text(msg_text, parse_mode='Markdown')
 
     except requests.exceptions.RequestException as e:
         await update.message.reply_text(f"❌ مشكل فـ GitHub: {str(e)[:200]}")
@@ -288,6 +301,9 @@ def main():
     app.add_handler(CommandHandler("setemail", setemail))
     app.add_handler(CommandHandler("update", update_repo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_email))
+    
+    # ✅ زدنا هاد السطر باش الأخطاء ماتطيحش البوت
+    app.add_error_handler(error_handler)
 
     print("🤖 Bot is running...")
     app.run_polling()
