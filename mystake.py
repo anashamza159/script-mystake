@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import base64
 import logging
 
@@ -17,66 +18,163 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-BOT_TOKEN = "8535205287:AAGT-kBBD5bcWZuIofchg2KcEEM8_fG6y6w" # ⚠️ بدلو!
+# ===== CONFIGURATION =====
+BOT_TOKEN = "8535205287:AAGT-kBBD5bcWZuIofchg2KcEEM8_fG6y6w"  # توكن البوت
 GITHUB_USERNAME = "anashamza159"
 ADMIN_ID = 8135760174
 
 REPO = "script-mystake"
 BRANCH = "main"
 FILE_PATH = "intercept.js"
+CONFIG_FILE = "config.json"  # فين كيتحفظ github token محلياً
 
 API = f"https://api.github.com/repos/{GITHUB_USERNAME}/{REPO}/contents/{FILE_PATH}"
 
-waiting = set()
+# ===== STATES =====
+STATE_TOKEN = "token"
+STATE_EMAIL = "email"
+user_state = {}
+
+
+# ===== CONFIG HELPERS =====
+def load_config() -> dict:
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def save_config(cfg: dict):
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump(cfg, f)
+
+
+def get_github_token():
+    return load_config().get("github_token")
 
 
 def github_headers():
     return {
-        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Authorization": f"Bearer {get_github_token()}",
         "Accept": "application/vnd.github+json",
     }
 
 
 def escape_md(text: str) -> str:
-    """تهريب الرموز الخاصة فـ MarkdownV2"""
     escape_chars = r'_*[]()~`>#+-=|{}.!\\'
     return ''.join(f'\\{c}' if c in escape_chars else c for c in text)
 
 
+# ===== COMMANDS =====
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
-    # نص عادي بلا parse_mode => ماكاينش مشكل ديال الرموز
-    await update.message.reply_text(
-        "🤖 GitHub Email Editor\n\n"
-        "أرسل الإيميل الجديد مباشرة هنا لتغييره في الملف، أو استعمل:\n"
-        "/setemail لتغيير الإيميل."
-    )
+
+    token = get_github_token()
+    if not token:
+        user_state[ADMIN_ID] = STATE_TOKEN
+        await update.message.reply_text(
+            "🔑 مرحبا! أول خطوة: صيفط ليا GitHub Token ديالك باش نحفظو.\n\n"
+            "(كيبدا بـ ghp_ ولا github_pat_)"
+        )
+    else:
+        await update.message.reply_text(
+            "🤖 GitHub Email Editor\n\n"
+            "التوكن محفوظ ✅\n"
+            "صيفط الإيميل الجديد مباشرة باش نبدلو فـ الملف.\n\n"
+            "/settoken لتغيير التوكن."
+        )
+
+
+async def settoken(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    user_state[ADMIN_ID] = STATE_TOKEN
+    await update.message.reply_text("🔑 صيفط GitHub Token الجديد:")
 
 
 async def setemail(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
-    waiting.add(update.effective_user.id)
+    if not get_github_token():
+        await update.message.reply_text("⚠️ ماكاينش توكن محفوظ. دير /start الأول.")
+        return
+    user_state[ADMIN_ID] = STATE_EMAIL
     await update.message.reply_text("📧 صيفط الإيميل الجديد:")
 
 
-async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
+# ===== TEXT ROUTER =====
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    if user_id != ADMIN_ID or user_id not in waiting:
+    if user_id != ADMIN_ID:
         return
 
-    email = update.message.text.strip()
+    state = user_state.get(user_id)
+    text = update.message.text.strip()
 
+    # --- حالة: استقبال التوكن ---
+    if state == STATE_TOKEN:
+        if not (text.startswith("ghp_") or text.startswith("github_pat_")):
+            await update.message.reply_text(
+                "❌ هادا ماشي GitHub token صالح (خاصو يبدا بـ ghp_ ولا github_pat_)."
+            )
+            return
+
+        # نتحقق أن التوكن خدام
+        await update.message.reply_text("⏳ كنتحقق من التوكن...")
+        try:
+            test = requests.get(
+                API,
+                headers={"Authorization": f"Bearer {text}",
+                         "Accept": "application/vnd.github+json"},
+                timeout=20,
+            )
+            if test.status_code == 401:
+                await update.message.reply_text("❌ التوكن مرفوض (غير صالح).")
+                return
+            test.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            await update.message.reply_text(f"❌ مشكل فـ التحقق: {str(e)[:200]}")
+            return
+
+        cfg = load_config()
+        cfg["github_token"] = text
+        save_config(cfg)
+        user_state.pop(user_id, None)
+        await update.message.reply_text(
+            "✅ التوكن تحفظ بنجاح فـ config.json!\n"
+            "دابا صيفط الإيميل الجديد باش نبدلو."
+        )
+        return
+
+    # --- حالة: استقبال الإيميل ---
+    if state == STATE_EMAIL:
+        await do_change_email(update, text)
+        user_state.pop(user_id, None)
+        return
+
+    # --- بلا حالة: إلا صيفط إيميل مباشرة ---
+    if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", text):
+        if not get_github_token():
+            await update.message.reply_text("⚠️ دير /start الأول باش تحط التوكن.")
+            return
+        await do_change_email(update, text)
+    else:
+        await update.message.reply_text("ℹ️ صيفط إيميل صالح، ولا دير /start.")
+
+
+# ===== CORE: تبديل الإيميل فـ GitHub =====
+async def do_change_email(update: Update, email: str):
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         await update.message.reply_text("❌ الإيميل غير صالح.")
         return
 
-    waiting.discard(user_id)
     await update.message.reply_text("⏳ جاري التعديل فـ GitHub...")
 
     try:
-        # 1. جلب الملف
         response = requests.get(API, headers=github_headers(), timeout=20)
         response.raise_for_status()
         data = response.json()
@@ -101,10 +199,9 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
             new_content = re.sub(pattern, f'const E="{email}";', content, count=1)
 
         if new_content == content:
-            await update.message.reply_text("ℹ️ الإيميل هو نفسه، ماكاين حتى تبديل.")
+            await update.message.reply_text("ℹ️ الإيميل هو نفسه، ماكاين تبديل.")
             return
 
-        # 2. الحفظ
         payload = {
             "message": f"Update email to {email}",
             "content": base64.b64encode(new_content.encode("utf-8")).decode("ascii"),
@@ -115,7 +212,6 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
         result = requests.put(API, headers=github_headers(), json=payload, timeout=20)
         result.raise_for_status()
 
-        # 3. إرسال الكود (مع تهريب صحيح لـ MarkdownV2)
         bookmarklet_code = (
             "javascript:fetch('https://raw.githubusercontent.com/"
             "anashamza159/script-mystake/main/intercept.js')"
@@ -125,7 +221,7 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg_text = (
             "✅ *تم تبديل الإيميل بنجاح فـ GitHub\\!*\n\n"
             f"📧 *الإيميل الجديد:* `{escape_md(email)}`\n\n"
-            "👇 *هاهو الكود ديال الـ Bookmark، كليكي عليه باش يتنسخ:*\n\n"
+            "👇 *الكود ديال الـ Bookmark:*\n\n"
             f"```javascript\n{bookmarklet_code}\n```"
         )
 
@@ -138,20 +234,20 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    """كيلوگي الأخطاء بدل ما يطيح البوت"""
-    logger.error("Exception while handling an update:", exc_info=context.error)
+    logger.error("Exception:", exc_info=context.error)
 
 
 def main():
-    if not BOT_TOKEN or not GITHUB_TOKEN or not ADMIN_ID:
-        print("❌ خاصك تصبّط BOT_TOKEN و GITHUB_TOKEN و ADMIN_ID فـ environment variables.")
+    if not BOT_TOKEN or ADMIN_ID == 0:
+        print("❌ صبّط BOT_TOKEN و ADMIN_ID.")
         return
 
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("settoken", settoken))
     app.add_handler(CommandHandler("setemail", setemail))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_email))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_error_handler(error_handler)
 
     print("Bot is running...")
