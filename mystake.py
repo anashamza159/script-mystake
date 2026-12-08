@@ -70,8 +70,7 @@ def escape_md(text: str) -> str:
 
 # ===== COMMANDS =====
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != ADMIN_ID:
-        return
+
 
     token = get_github_token()
     if not token:
