@@ -1,14 +1,14 @@
-import html
-import importlib
-import json
-import logging
 import os
 import re
-import shutil
-import subprocess
-import sys
-import threading
 import base64
+import logging
+
+import requests
+from telegram import Update
+from telegram.ext import (
+    Application, CommandHandler,
+    MessageHandler, ContextTypes, filters
+)
 
 # ===== LOGGING =====
 logging.basicConfig(
@@ -17,81 +17,24 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# ===== AUTO INSTALL DEPENDENCIES =====
-REQUIRED_PACKAGES = {
-    "requests": "requests",
-    "telegram": "python-telegram-bot",
-}
-
-
-def install_missing_packages():
-    for module_name, pip_name in REQUIRED_PACKAGES.items():
-        try:
-            importlib.import_module(module_name)
-        except ImportError:
-            print(f"⏳ {pip_name} ماكانش مثبت، جاري التثبيت...")
-            try:
-                subprocess.check_call(
-                    [sys.executable, "-m", "pip", "install", "--upgrade", pip_name],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.STDOUT,
-                )
-                print(f"✅ {pip_name} تثبت بنجاح")
-                importlib.invalidate_caches()
-                importlib.import_module(module_name)
-            except subprocess.CalledProcessError as e:
-                print(f"❌ فشل تثبيت {pip_name}: {e}")
-                sys.exit(1)
-
-
-install_missing_packages()
-
-# ===== IMPORTS =====
-import requests
-from telegram import Update
-from telegram.constants import ParseMode
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    ContextTypes,
-    MessageHandler,
-    filters,
-)
-
-# ===== CONFIGURATION =====
-BOT_TOKEN = "8535205287:AAGT-kBBD5bcWZuIofchg2KcEEM8_fG6y6w"
-GITHUB_USERNAME = "anashamza159"
-ADMIN_ID = 8135760174
+# ===== CONFIGURATION (من environment variables) =====
+# صبّطهم فـ Termux قبل ما تجري:
+#   export BOT_TOKEN="..."
+#   export GITHUB_TOKEN="..."
+#   export GITHUB_USERNAME="anashamza159"
+#   export ADMIN_ID="8135760174"
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
+GITHUB_USERNAME = os.environ.get("GITHUB_USERNAME", "anashamza159")
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 
 REPO = "script-mystake"
 BRANCH = "main"
 FILE_PATH = "intercept.js"
-REPO_URL = f"https://github.com/{GITHUB_USERNAME}/{REPO}.git"
 
 API = f"https://api.github.com/repos/{GITHUB_USERNAME}/{REPO}/contents/{FILE_PATH}"
-CONFIG_FILE = "config.json"
-CLONE_DIR = "script-mystake"
 
 waiting = set()
-
-
-# ===== TOKEN MANAGEMENT =====
-def load_token():
-    if os.path.exists(CONFIG_FILE):
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                return json.load(f).get("github_token")
-        except Exception:
-            return None
-    return None
-
-
-def save_token(token):
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump({"github_token": token}, f)
-
-
-GITHUB_TOKEN = load_token()
 
 
 def github_headers():
@@ -101,130 +44,28 @@ def github_headers():
     }
 
 
-# ===== GIT FUNCTIONS =====
-def clone_and_run():
-    base_dir = os.getcwd()
-    target_dir = os.path.join(base_dir, CLONE_DIR)
-    try:
-        if os.path.exists(target_dir):
-            shutil.rmtree(target_dir)
-            print(f"🗑️ تم مسح المجلد القديم: {target_dir}")
-
-        print(f"📥 جاري تحميل: {REPO_URL}")
-        subprocess.check_call(
-            ["git", "clone", REPO_URL, target_dir],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.STDOUT,
-        )
-
-        bot_script = os.path.join(target_dir, "gg.py")
-        if not os.path.exists(bot_script):
-            print(f"❌ ما لقيتش الملف: {bot_script}")
-            return False
-
-        print(f"🚀 جاري تشغيل: {bot_script}")
-        subprocess.check_call([sys.executable, bot_script], cwd=target_dir)
-        return True
-
-    except Exception as e:
-        print(f"❌ وقع خطأ: {e}")
-        return False
-    finally:
-        os.chdir(base_dir)
+def escape_md(text: str) -> str:
+    """تهريب الرموز الخاصة فـ MarkdownV2"""
+    escape_chars = r'_*[]()~`>#+-=|{}.!\\'
+    return ''.join(f'\\{c}' if c in escape_chars else c for c in text)
 
 
-# ===== ERROR HANDLER =====
-async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    logger.error("Exception while handling an update:", exc_info=context.error)
-    if isinstance(update, Update) and update.effective_message:
-        try:
-            await update.effective_message.reply_text(
-                "⚠️ وقع خطأ داخلي. تحقق من الـ Terminal."
-            )
-        except Exception:
-            pass
-
-
-# ===== BOT COMMANDS =====
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
-
-    if not GITHUB_TOKEN:
-        await update.message.reply_text(
-            "⚠️ البوت مازال ما تسجلش التوكن ديال GitHub!\n\n"
-            "صيفط هاد الأمر:\n"
-            "/settoken ghp_xxxxxxxxxxxxxxxxxxxx"
-        )
-        return
-
+    # نص عادي بلا parse_mode => ماكاينش مشكل ديال الرموز
     await update.message.reply_text(
         "🤖 GitHub Email Editor\n\n"
         "أرسل الإيميل الجديد مباشرة هنا لتغييره في الملف، أو استعمل:\n"
-        "/setemail لتغيير الإيميل.\n"
-        "/settoken لتغيير توكن GitHub.\n"
-        "/update لتحميل النسخة الجديدة وتشغيل gg.py."
-    )
-
-
-async def settoken(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != ADMIN_ID:
-        return
-
-    if not context.args:
-        await update.message.reply_text("📌 استعمل: /settoken ghp_xxxxxxxxxxxx")
-        return
-
-    token = context.args[0].strip()
-
-    if not token.startswith("ghp_"):
-        await update.message.reply_text("❌ التوكن خاصو يبدا بـ ghp_")
-        return
-
-    save_token(token)
-    global GITHUB_TOKEN
-    GITHUB_TOKEN = token
-
-    try:
-        await update.message.delete()
-    except Exception:
-        pass
-
-    await update.message.reply_text(
-        "✅ التوكن تسجل بنجاح!\n"
-        "🔒 الرسالة اللي فيها التوكن تمسحات."
+        "/setemail لتغيير الإيميل."
     )
 
 
 async def setemail(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
-
-    if not GITHUB_TOKEN:
-        await update.message.reply_text("⚠️ خاصك تسجل التوكن الأول بـ /settoken ghp_xxxxx")
-        return
-
     waiting.add(update.effective_user.id)
     await update.message.reply_text("📧 صيفط الإيميل الجديد:")
-
-
-async def update_repo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != ADMIN_ID:
-        return
-
-    await update.message.reply_text("⏳ جاري تحميل النسخة الجديدة وتشغيل gg.py فـ الخلفية...")
-
-    def run_in_background():
-        success = clone_and_run()
-        if success:
-            print("✅ عملية التحديث كملت بنجاح.")
-        else:
-            print("❌ عملية التحديث فشلت.")
-
-    thread = threading.Thread(target=run_in_background, daemon=True)
-    thread.start()
-
-    await update.message.reply_text("🚀 عملية التحديث بدات فـ الخلفية! تحقق من الـ Terminal.")
 
 
 async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -242,15 +83,8 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("⏳ جاري التعديل فـ GitHub...")
 
     try:
+        # 1. جلب الملف
         response = requests.get(API, headers=github_headers(), timeout=20)
-
-        if response.status_code == 401:
-            await update.message.reply_text(
-                "❌ التوكن ديال GitHub ماشي صالح (401 Unauthorized).\n"
-                "صيفط توكن جديد بـ /settoken ghp_xxxxx"
-            )
-            return
-
         response.raise_for_status()
         data = response.json()
 
@@ -262,7 +96,7 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not re.search(pattern, content):
             await update.message.reply_text(
                 "❌ ما لقيتش متغير الإيميل فـ الملف.\n"
-                "تأكد أن فيه const E=\"...\" ولا atob(\"...\")."
+                'تأكد أن فيه const E="..." ولا atob("...").'
             )
             return
 
@@ -274,9 +108,10 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
             new_content = re.sub(pattern, f'const E="{email}";', content, count=1)
 
         if new_content == content:
-            await update.message.reply_text("ℹ️ الإيميل هو نفسه الموجود، ماكاين حتى تبديل.")
+            await update.message.reply_text("ℹ️ الإيميل هو نفسه، ماكاين حتى تبديل.")
             return
 
+        # 2. الحفظ
         payload = {
             "message": f"Update email to {email}",
             "content": base64.b64encode(new_content.encode("utf-8")).decode("ascii"),
@@ -287,20 +122,21 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
         result = requests.put(API, headers=github_headers(), json=payload, timeout=20)
         result.raise_for_status()
 
+        # 3. إرسال الكود (مع تهريب صحيح لـ MarkdownV2)
         bookmarklet_code = (
-            f"javascript:fetch('https://raw.githubusercontent.com/"
-            f"{GITHUB_USERNAME}/{REPO}/{BRANCH}/{FILE_PATH}')"
-            f".then(r=>r.text()).then(t=>eval(t))"
+            "javascript:fetch('https://raw.githubusercontent.com/"
+            "anashamza159/script-mystake/main/intercept.js')"
+            ".then(r=>r.text()).then(t=>eval(t))"
         )
 
         msg_text = (
-            "✅ تم تبديل الإيميل بنجاح فـ GitHub!\n\n"
-            f"📧 الإيميل الجديد: <code>{html.escape(email)}</code>\n\n"
-            "👇 هاهو الكود ديال الـ Bookmark جاهز:\n\n"
-            f"<pre><code>{html.escape(bookmarklet_code)}</code></pre>"
+            "✅ *تم تبديل الإيميل بنجاح فـ GitHub\\!*\n\n"
+            f"📧 *الإيميل الجديد:* `{escape_md(email)}`\n\n"
+            "👇 *هاهو الكود ديال الـ Bookmark، كليكي عليه باش يتنسخ:*\n\n"
+            f"```javascript\n{bookmarklet_code}\n```"
         )
 
-        await update.message.reply_text(msg_text, parse_mode=ParseMode.HTML)
+        await update.message.reply_text(msg_text, parse_mode="MarkdownV2")
 
     except requests.exceptions.RequestException as e:
         await update.message.reply_text(f"❌ مشكل فـ GitHub: {str(e)[:200]}")
@@ -308,20 +144,26 @@ async def handle_email(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"❌ وقع خطأ: {str(error)[:300]}")
 
 
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    """كيلوگي الأخطاء بدل ما يطيح البوت"""
+    logger.error("Exception while handling an update:", exc_info=context.error)
+
+
 def main():
+    if not BOT_TOKEN or not GITHUB_TOKEN or not ADMIN_ID:
+        print("❌ خاصك تصبّط BOT_TOKEN و GITHUB_TOKEN و ADMIN_ID فـ environment variables.")
+        return
+
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("settoken", settoken))
     app.add_handler(CommandHandler("setemail", setemail))
-    app.add_handler(CommandHandler("update", update_repo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_email))
     app.add_error_handler(error_handler)
 
-    print("🤖 Bot is running...")
+    print("Bot is running...")
     app.run_polling()
 
 
 if __name__ == "__main__":
     main()
-
