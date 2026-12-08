@@ -17,16 +17,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# ===== CONFIGURATION (من environment variables) =====
-# صبّطهم فـ Termux قبل ما تجري:
-#   export BOT_TOKEN="..."
-#   export GITHUB_TOKEN="..."
-#   export GITHUB_USERNAME="anashamza159"
-#   export ADMIN_ID="8135760174"
-BOT_TOKEN = os.environ.get("BOT_TOKEN")
-GITHUB_USERNAME = os.environ.get("GITHUB_USERNAME", "anashamza159")
-GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
-ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
+BOT_TOKEN = "8535205287:AAGT-kBBD5bcWZuIofchg2KcEEM8_fG6y6w" # ⚠️ بدلو!
+GITHUB_USERNAME = "anashamza159"
+ADMIN_ID = 8135760174
 
 REPO = "script-mystake"
 BRANCH = "main"
